@@ -4,28 +4,37 @@
 #include <string.h>
 #include <unistd.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/select.h>
 
 #define SOCK_PATH "/tmp/upper_socket"
 #define BUF_SIZE 256
 #define MAX_CLIENTS FD_SETSIZE
 
-
 int main(void) {
     int server_fd, client_fd; // дескрипторы
+    int log_fd;
     struct sockaddr_un addr;
-    fd_set master_set, read_set; // главный набор дескрипторов, копия
+    fd_set master_set, read_set; 
     int client_fds[MAX_CLIENTS];
     int max_fd;
     char buf[BUF_SIZE];
     ssize_t n;
 
-
     // создаем сокет
     server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (server_fd == -1) {
         perror("socket");
+        return 1;
+    }
+
+    // открываем файл для записи (очищается при каждом запуске)
+    log_fd = open("/tmp/server_output.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (log_fd == -1) {
+        perror("open");
+        close(server_fd);
         return 1;
     }
 
@@ -40,13 +49,15 @@ int main(void) {
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) == -1) {
         perror("bind");
         close(server_fd);
+        close(log_fd);
         return 1;
     }
 
     // слушаем
-    if (listen(server_fd, 1) == -1) {
+    if (listen(server_fd, 5) == -1) {
         perror("listen");
         close(server_fd);
+        close(log_fd);
         unlink(SOCK_PATH);
         return 1;
     }
@@ -102,7 +113,7 @@ int main(void) {
                 if (n > 0) {
                     for (ssize_t j = 0; j < n; ++j)
                         buf[j] = (char)toupper((unsigned char)buf[j]);
-                    if (write(STDOUT_FILENO, buf, (size_t)n) == -1) perror("write stdout");
+                    if (write(log_fd, buf, (size_t)n) == -1) perror("write log");
                 } 
                 else if (n == 0) {
                     printf("\nКлиент (fd=%d) отключился\n", fd);
@@ -112,7 +123,9 @@ int main(void) {
                     client_fds[i] = -1;
 
                     if (fd == max_fd) {
-                        while (max_fd > server_fd && client_fds[max_fd] == -1) max_fd -= 1;
+                        max_fd = server_fd;
+                        for (int k = 0; k < MAX_CLIENTS; ++k)
+                            if (client_fds[k] > max_fd) max_fd = client_fds[k];
                     }
                 } 
                 else {
@@ -128,6 +141,7 @@ int main(void) {
     for (int i = 0; i < MAX_CLIENTS; ++i)
         if (client_fds[i] != -1) close(client_fds[i]);
     close(server_fd);
+    close(log_fd);
     unlink(SOCK_PATH);
 
     return 0;
