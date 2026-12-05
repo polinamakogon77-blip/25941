@@ -6,9 +6,19 @@
 #include <ctype.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <signal.h>
 
 #define SOCK_PATH "/tmp/upper_socket"
 #define BUF_SIZE 256
+
+static int server_fd_global = -1;
+
+static void on_sigint(int sig) {
+    (void)sig;
+    if (server_fd_global != -1) close(server_fd_global);
+    unlink(SOCK_PATH);
+    _exit(0);
+}
 
 
 int main(void) {
@@ -17,6 +27,12 @@ int main(void) {
     char buf[BUF_SIZE];
     ssize_t n;
 
+    struct sigaction sa;
+    sa.sa_handler = on_sigint;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
 
     // создаем сокет
     server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -24,6 +40,8 @@ int main(void) {
         perror("socket");
         return 1;
     }
+
+    server_fd_global = server_fd;  
 
     // удаляем старый файл сокета (чтобы не упал bind)
     unlink(SOCK_PATH);
