@@ -33,8 +33,10 @@ int main(int argc, char *argv[]) {
     int c;
     while ((c = fgetc(f)) != EOF) {
         char ch = (char)c;
-        if (write(sock_fd, &ch, 1) == -1) { perror("write"); break; }
-        fprintf(stderr, "[%s] отправил '%c'\n", argv[1], (c == '\n') ? ' ' : ch);
+        if (write(sock_fd, &ch, 1) == -1) { 
+            perror("write");
+            break;
+        }
 
         struct timespec ts = { .tv_sec = 0, .tv_nsec = 300000000 }; 
         while (nanosleep(&ts, &ts) == -1 && errno == EINTR) { }
