@@ -28,7 +28,6 @@ typedef struct {
 
 Client clients[MAX_CLIENTS];
 int num_clients = 0;
-int active_clients = 0; 
 
 void on_sigio(int sig) {
     (void)sig;
@@ -140,7 +139,6 @@ int main(void) {
                         }
                         else {
                             added = 1;
-                            active_clients++;
                         }
                         break;
                     }
@@ -153,61 +151,57 @@ int main(void) {
         }
 
         // ============= обработка данных ==============
-        if (active_clients > 0) {
-            struct timeval timeout = {0, 100000}; 
-            aio_result_t *res = aiowait(&timeout);
+        struct timeval timeout = {0, 100000}; 
+        aio_result_t *res = aiowait(&timeout);
 
-            if (res != NULL && res != (aio_result_t *)-1) {
-                for (int i = 0; i < MAX_CLIENTS; ++i) {
-                    Client *c = &clients[i];
-                    if (!c->active) continue;
-                    if (&c->result != res) continue;
+        if (res != NULL && res != (aio_result_t *)-1) {
+            for (int i = 0; i < MAX_CLIENTS; ++i) {
+                Client *c = &clients[i];
+                if (!c->active) continue;
+                if (&c->result != res) continue;
 
-                    ssize_t got = res->aio_return;
+                ssize_t got = res->aio_return;
 
-                    if (got > 0) {
-                        for (ssize_t j = 0; j < got; ++j)
-                            c->buf[j] = (char)toupper((unsigned char)c->buf[j]);
-                        if (write(log_fd, c->buf, (size_t)got) == -1) perror("write log");
+                if (got > 0) {
+                    for (ssize_t j = 0; j < got; ++j)
+                        c->buf[j] = (char)toupper((unsigned char)c->buf[j]);
+                    if (write(log_fd, c->buf, (size_t)got) == -1) perror("write log");
 
-                        memset(c->buf, 0, BUF_SIZE);
-                        if (aioread(c->fd, c->buf, BUF_SIZE - 1,
-                                    0, SEEK_SET, &c->result) == -1
-                            && errno != EINPROGRESS) {
-                            perror("aioread");
-                            close(c->fd);
-                            c->active = 0;
-                            client_fds[i] = -1;
-                        }
-                    }
-                    else if (got == 0) {
-                        printf("\nКлиент (fd=%d) отключился\n", c->fd);
-                        close(c->fd);
-                        c->active = 0;
-                        client_fds[i] = -1;
-                        active_clients--;
-
-                        if (c->fd == max_fd) {
-                            max_fd = server_fd;
-                            for (int k = 0; k < MAX_CLIENTS; ++k)
-                                if (client_fds[k] > max_fd) max_fd = client_fds[k];
-                        }
-                    }
-                    else {
+                    memset(c->buf, 0, BUF_SIZE);
+                    if (aioread(c->fd, c->buf, BUF_SIZE - 1,
+                                0, SEEK_SET, &c->result) == -1
+                        && errno != EINPROGRESS) {
                         perror("aioread");
                         close(c->fd);
                         c->active = 0;
                         client_fds[i] = -1;
-                        active_clients--;
                     }
-                    break;
                 }
+                else if (got == 0) {
+                    printf("\nКлиент (fd=%d) отключился\n", c->fd);
+                    close(c->fd);
+                    c->active = 0;
+                    client_fds[i] = -1;
+
+                    if (c->fd == max_fd) {
+                        max_fd = server_fd;
+                        for (int k = 0; k < MAX_CLIENTS; ++k)
+                            if (client_fds[k] > max_fd) max_fd = client_fds[k];
+                    }
+                }
+                else {
+                    perror("aioread");
+                    close(c->fd);
+                    c->active = 0;
+                    client_fds[i] = -1;
+                }
+                break;
             }
-            else if (res == (aio_result_t *)-1) {
-                if (errno != EINTR && errno != EAGAIN) {
-                    perror("aiowait");
-                    break;
-                }
+        }
+        else if (res == (aio_result_t *)-1) {
+            if (errno != EINTR && errno != EAGAIN && errno != EINVAL) {
+                perror("aiowait");
+                break;
             }
         }
     }
