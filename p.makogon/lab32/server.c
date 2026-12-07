@@ -14,7 +14,7 @@
 #include <sys/time.h>
 
 
-#define SOCK_PATH "/tmp/upper_socket"
+#define SOCK_PATH "/tmp/upper_socket_my_path"
 #define BUF_SIZE 256
 #define MAX_CLIENTS FD_SETSIZE
 
