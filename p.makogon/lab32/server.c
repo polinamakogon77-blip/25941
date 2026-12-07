@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -27,7 +28,7 @@ typedef struct {
 
 Client clients[MAX_CLIENTS];
 int num_clients = 0;
-
+int active_clients = 0; 
 
 void on_sigio(int sig) {
     (void)sig;
@@ -37,6 +38,7 @@ void on_sigio(int sig) {
 int main(void) {
     int server_fd;
     int client_fd;
+    int log_fd;
     struct sockaddr_un addr;
     struct sigaction sa;
     int client_fds[MAX_CLIENTS];
@@ -59,6 +61,14 @@ int main(void) {
         return 1;
     }
 
+    // открываем файл для записи (очищается при каждом запуске)
+    log_fd = open("/tmp/server_output.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (log_fd == -1) {
+        perror("open");
+        close(server_fd);
+        return 1;
+    }
+
     // удаляем старый файл сокета (чтобы не упал bind)
     unlink(SOCK_PATH);
 
@@ -70,6 +80,7 @@ int main(void) {
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) == -1) {
         perror("bind");
         close(server_fd);
+        close(log_fd);
         return 1;
     }
 
@@ -77,6 +88,7 @@ int main(void) {
     if (listen(server_fd, 5) == -1) {
         perror("listen");
         close(server_fd);
+        close(log_fd);
         unlink(SOCK_PATH);
         return 1;
     }
@@ -126,7 +138,10 @@ int main(void) {
                             c->active = 0;
                             client_fds[i] = -1;
                         }
-                        else added = 1;
+                        else {
+                            added = 1;
+                            active_clients++;
+                        }
                         break;
                     }
                 }
@@ -138,57 +153,61 @@ int main(void) {
         }
 
         // ============= обработка данных ==============
-        struct timeval timeout = {0, 100000}; 
-        aio_result_t *res = aiowait(&timeout);
+        if (active_clients > 0) {
+            struct timeval timeout = {0, 100000}; 
+            aio_result_t *res = aiowait(&timeout);
 
-        if (res != NULL && res != (aio_result_t *)-1) {
-            for (int i = 0; i < MAX_CLIENTS; ++i) {
-                Client *c = &clients[i];
-                if (!c->active) continue;
-                if (&c->result != res) continue;
+            if (res != NULL && res != (aio_result_t *)-1) {
+                for (int i = 0; i < MAX_CLIENTS; ++i) {
+                    Client *c = &clients[i];
+                    if (!c->active) continue;
+                    if (&c->result != res) continue;
 
-                ssize_t got = res->aio_return;
+                    ssize_t got = res->aio_return;
 
-                if (got > 0) {
-                    for (ssize_t j = 0; j < got; ++j)
-                        c->buf[j] = (char)toupper((unsigned char)c->buf[j]);
-                    if (write(STDOUT_FILENO, c->buf, (size_t)got) == -1) perror("write stdout");
+                    if (got > 0) {
+                        for (ssize_t j = 0; j < got; ++j)
+                            c->buf[j] = (char)toupper((unsigned char)c->buf[j]);
+                        if (write(log_fd, c->buf, (size_t)got) == -1) perror("write log");
 
-                    memset(c->buf, 0, BUF_SIZE);
-                    if (aioread(c->fd, c->buf, BUF_SIZE - 1,
-                                0, SEEK_SET, &c->result) == -1
-                        && errno != EINPROGRESS) {
+                        memset(c->buf, 0, BUF_SIZE);
+                        if (aioread(c->fd, c->buf, BUF_SIZE - 1,
+                                    0, SEEK_SET, &c->result) == -1
+                            && errno != EINPROGRESS) {
+                            perror("aioread");
+                            close(c->fd);
+                            c->active = 0;
+                            client_fds[i] = -1;
+                        }
+                    }
+                    else if (got == 0) {
+                        printf("\nКлиент (fd=%d) отключился\n", c->fd);
+                        close(c->fd);
+                        c->active = 0;
+                        client_fds[i] = -1;
+                        active_clients--;
+
+                        if (c->fd == max_fd) {
+                            max_fd = server_fd;
+                            for (int k = 0; k < MAX_CLIENTS; ++k)
+                                if (client_fds[k] > max_fd) max_fd = client_fds[k];
+                        }
+                    }
+                    else {
                         perror("aioread");
                         close(c->fd);
                         c->active = 0;
                         client_fds[i] = -1;
+                        active_clients--;
                     }
+                    break;
                 }
-                else if (got == 0) {
-                    printf("\nКлиент (fd=%d) отключился\n", c->fd);
-                    close(c->fd);
-                    c->active = 0;
-                    client_fds[i] = -1;
-
-                    if (c->fd == max_fd) {
-                        max_fd = server_fd;
-                        for (int k = 0; k < MAX_CLIENTS; ++k)
-                            if (client_fds[k] > max_fd) max_fd = client_fds[k];
-                    }
-                }
-                else {
-                    perror("aioread");
-                    close(c->fd);
-                    c->active = 0;
-                    client_fds[i] = -1;
-                }
-                break;
             }
-        }
-        else if (res == (aio_result_t *)-1) {
-            if (errno != EINTR && errno != EAGAIN) {
-                perror("aiowait");
-                break;
+            else if (res == (aio_result_t *)-1) {
+                if (errno != EINTR && errno != EAGAIN) {
+                    perror("aiowait");
+                    break;
+                }
             }
         }
     }
@@ -196,6 +215,7 @@ int main(void) {
     for (int i = 0; i < MAX_CLIENTS; ++i)
         if (client_fds[i] != -1) close(client_fds[i]);
     close(server_fd);
+    close(log_fd);
     unlink(SOCK_PATH);
 
     return 0;
