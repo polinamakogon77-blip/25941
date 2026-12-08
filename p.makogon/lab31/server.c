@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,8 @@ static void stamp(char *dst, size_t n) {
     snprintf(dst, n, "[%5ld.%03ld]", s, ms);
 }
 
-static void say(int log_fd, const char *fmt, ...) {
+
+static void say(const char *fmt, ...) {
     char buf[512], ts[32];
     va_list ap;
     int n;
@@ -47,7 +49,6 @@ static void say(int log_fd, const char *fmt, ...) {
     if (n < 0) return;
     buf[n++] = '\n';
     if (write(STDOUT_FILENO, buf, (size_t)n) == -1) {}
-    if (write(log_fd, buf, (size_t)n) == -1) {}
 }
 
 int main(void) {
@@ -69,7 +70,7 @@ int main(void) {
         return 1;
     }
 
-    // открываем файл для записи (очищается при каждом запуске)
+    // открываем файл для записи 
     log_fd = open("/tmp/server_output.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (log_fd == -1) {
         perror("open");
@@ -139,13 +140,13 @@ int main(void) {
                         client_fds[i] = client_fd;
                         FD_SET(client_fd, &master_set); // добавляем в главный набор
                         if (client_fd > max_fd) max_fd = client_fd;
-                        say(log_fd, "Новый клиент (fd=%d)", client_fd);
+                        say("Новый клиент (fd=%d)", client_fd);
                         added = 1;
                         break;
                     }
                 }
                 if (!added) {
-                    say(log_fd, "отклонён fd=%d", client_fd);
+                    say("отклонён fd=%d", client_fd);
                     close(client_fd);
                 }
             }
@@ -161,20 +162,11 @@ int main(void) {
                 if (n > 0) {
                     for (ssize_t j = 0; j < n; ++j)
                         buf[j] = (char)toupper((unsigned char)buf[j]);
-                    char out[BUF_SIZE + 64], ts[32];
-                    stamp(ts, sizeof ts);
-                    int m = snprintf(out, sizeof out, "%s fd=%d: ", ts, fd);
-                    if (m > 0 && m + n <= (int)sizeof out) {
-                        memcpy(out + m, buf, (size_t)n);
-                        m += (int)n;
-                    }
-                    if (m > 0) {
-                        if (write(STDOUT_FILENO, out, (size_t)m) == -1) {}
-                        if (write(log_fd, out, (size_t)m) == -1) {}
-                    }
+                    /* данные — ТОЛЬКО в файл, без таймстампа и без префикса */
+                    if (write(log_fd, buf, (size_t)n) == -1) perror("write log");
                 } 
                 else if (n == 0) {
-                    say(log_fd, "Клиент (fd=%d) отключился", fd);
+                    say("Клиент (fd=%d) отключился", fd);
                     close(fd);
 
                     FD_CLR(fd, &master_set);
