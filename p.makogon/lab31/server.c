@@ -5,6 +5,8 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/select.h>
@@ -12,6 +14,13 @@
 #define SOCK_PATH "/tmp/upper_socket_my_path"
 #define BUF_SIZE 256
 #define MAX_CLIENTS FD_SETSIZE
+
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_signal(int sig) {
+    (void)sig;
+    g_stop = 1;
+}
 
 int main(void) {
     int server_fd, client_fd; // дескрипторы
@@ -64,15 +73,24 @@ int main(void) {
 
     printf("сервер ждёт подключения на %s...\n", SOCK_PATH);
 
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
     for (int i = 0; i < MAX_CLIENTS; ++i) client_fds[i] = -1;
     FD_ZERO(&master_set);
     FD_SET(server_fd, &master_set); // добавляем слушающий сокет
     max_fd = server_fd;
 
-    while(1) {
+    while(!g_stop) {
         read_set = master_set;
 
         if (select(max_fd + 1, &read_set, NULL, NULL, NULL) == -1) {
+            if (errno == EINTR) break;
             perror("select");
             break;
         }
