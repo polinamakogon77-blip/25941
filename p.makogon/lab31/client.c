@@ -7,7 +7,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
-#define SOCK_PATH "/tmp/upper_socket"
+#define SOCK_PATH "/tmp/upper_socket_my_path"
 
 int main(int argc, char *argv[]) {
     if (argc < 2) {
