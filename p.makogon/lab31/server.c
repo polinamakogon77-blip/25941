@@ -7,11 +7,14 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <errno.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/select.h>
 
 #define SOCK_PATH "/tmp/upper_socket_my_path"
 #define BUF_SIZE 256
+#define MAX_CLIENTS FD_SETSIZE
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -20,12 +23,44 @@ static void on_signal(int sig) {
     g_stop = 1;
 }
 
+static struct timespec t0;
+
+static void stamp(char *dst, size_t n) {
+    struct timespec now;
+    long s, ms;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    s  = (long)(now.tv_sec  - t0.tv_sec);
+    ms = (long)(now.tv_nsec - t0.tv_nsec) / 1000000L;
+    if (ms < 0) { ms += 1000; s--; }
+    snprintf(dst, n, "[%5ld.%03ld]", s, ms);
+}
+
+static void say(int log_fd, const char *fmt, ...) {
+    char buf[512], ts[32];
+    va_list ap;
+    int n;
+    stamp(ts, sizeof ts);
+    va_start(ap, fmt);
+    n = snprintf(buf, sizeof buf - 2, "%s ", ts);
+    n += vsnprintf(buf + n, sizeof buf - 2 - n, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    buf[n++] = '\n';
+    if (write(STDOUT_FILENO, buf, (size_t)n) == -1) {}
+    if (write(log_fd, buf, (size_t)n) == -1) {}
+}
+
 int main(void) {
     int server_fd, client_fd; // дескрипторы
     int log_fd;
     struct sockaddr_un addr;
+    fd_set master_set, read_set; 
+    int client_fds[MAX_CLIENTS];
+    int max_fd;
     char buf[BUF_SIZE];
     ssize_t n;
+
+    clock_gettime(CLOCK_MONOTONIC, &t0);
 
     // создаем сокет
     server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -76,42 +111,93 @@ int main(void) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    while (!g_stop) {
-        // ============ обработка нового подключения ============
-        client_fd = accept(server_fd, NULL, NULL); // блокируется: следующий не принят
-        if (client_fd == -1) {
-            if (errno == EINTR && g_stop) break;
-            if (errno == EINTR) continue;
-            perror("accept");
-            continue;
+    for (int i = 0; i < MAX_CLIENTS; ++i) client_fds[i] = -1;
+    FD_ZERO(&master_set);
+    FD_SET(server_fd, &master_set); // добавляем слушающий сокет
+    max_fd = server_fd;
+
+    while(!g_stop) {
+        read_set = master_set;
+
+        if (select(max_fd + 1, &read_set, NULL, NULL, NULL) == -1) {
+            if (errno == EINTR) break;
+            perror("select");
+            break;
         }
 
-        printf("Новый клиент (fd=%d)\n", client_fd);
+        // ============ обработка нового подключения ============
+        if (FD_ISSET(server_fd, &read_set)) {
+            client_fd = accept(server_fd, NULL, NULL); // новый сокет для новго клиента
+            if (client_fd == -1) {
+                perror("accept");
+            }
+            else {
+                // ищем свободный слот
+                int added = 0;
+                for (int i = 0; i < MAX_CLIENTS; ++i) {
+                    if (client_fds[i] == -1) {
+                        client_fds[i] = client_fd;
+                        FD_SET(client_fd, &master_set); // добавляем в главный набор
+                        if (client_fd > max_fd) max_fd = client_fd;
+                        say(log_fd, "Новый клиент (fd=%d)", client_fd);
+                        added = 1;
+                        break;
+                    }
+                }
+                if (!added) {
+                    say(log_fd, "отклонён fd=%d", client_fd);
+                    close(client_fd);
+                }
+            }
+        }
 
         // ============= обработка данных ==============
-        for (;;) { // обслуживаем ОДНОГО до EOF
-            n = read(client_fd, buf, sizeof(buf)); // блокируется до данных
-            if (n > 0) {
-                for (ssize_t j = 0; j < n; ++j)
-                    buf[j] = (char)toupper((unsigned char)buf[j]);
-                if (write(log_fd, buf, (size_t)n) == -1) perror("write log");
-                continue;
+        for (int i = 0; i < MAX_CLIENTS; ++i) {
+            int fd = client_fds[i];
+            if (fd == -1) continue;
+
+            if (FD_ISSET(fd, &read_set)) {
+                n = read(fd, buf, sizeof(buf));
+                if (n > 0) {
+                    for (ssize_t j = 0; j < n; ++j)
+                        buf[j] = (char)toupper((unsigned char)buf[j]);
+                    char out[BUF_SIZE + 64], ts[32];
+                    stamp(ts, sizeof ts);
+                    int m = snprintf(out, sizeof out, "%s fd=%d: ", ts, fd);
+                    if (m > 0 && m + n <= (int)sizeof out) {
+                        memcpy(out + m, buf, (size_t)n);
+                        m += (int)n;
+                    }
+                    if (m > 0) {
+                        if (write(STDOUT_FILENO, out, (size_t)m) == -1) {}
+                        if (write(log_fd, out, (size_t)m) == -1) {}
+                    }
+                } 
+                else if (n == 0) {
+                    say(log_fd, "Клиент (fd=%d) отключился", fd);
+                    close(fd);
+
+                    FD_CLR(fd, &master_set);
+                    client_fds[i] = -1;
+
+                    if (fd == max_fd) {
+                        max_fd = server_fd;
+                        for (int k = 0; k < MAX_CLIENTS; ++k)
+                            if (client_fds[k] > max_fd) max_fd = client_fds[k];
+                    }
+                } 
+                else {
+                    perror("read");
+                    close(fd);
+                    FD_CLR(fd, &master_set);
+                    client_fds[i] = -1;
+                }
             }
-            if (n == 0) {
-                printf("\nКлиент (fd=%d) отключился\n", client_fd);
-                close(client_fd);
-                break;
-            }
-            if (errno == EINTR) {
-                if (g_stop) { close(client_fd); break; }
-                continue;
-            }
-            perror("read");
-            close(client_fd);
-            break;
         }
     }
 
+    for (int i = 0; i < MAX_CLIENTS; ++i)
+        if (client_fds[i] != -1) close(client_fds[i]);
     close(server_fd);
     close(log_fd);
     unlink(SOCK_PATH);
