@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/select.h>
@@ -36,6 +38,8 @@ static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_pend = 0;
 static sigset_t sleep_mask;
 
+static struct timespec t0;
+
 void on_sigio(int sig) {
     (void)sig;
     g_pend = 1;
@@ -44,6 +48,31 @@ void on_sigio(int sig) {
 void on_stop(int sig) {
     (void)sig;
     g_stop = 1;
+}
+
+static void stamp(char *dst, size_t n) {
+    struct timespec now;
+    long s, ms;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    s  = (long)(now.tv_sec  - t0.tv_sec);
+    ms = (long)(now.tv_nsec - t0.tv_nsec) / 1000000L;
+    if (ms < 0) { ms += 1000; s--; }
+    snprintf(dst, n, "[%5ld.%03ld]", s, ms);
+}
+
+
+static void say(const char *fmt, ...) {
+    char buf[512], ts[32];
+    va_list ap;
+    int n;
+    stamp(ts, sizeof ts);
+    va_start(ap, fmt);
+    n = snprintf(buf, sizeof buf - 2, "%s ", ts);
+    n += vsnprintf(buf + n, sizeof buf - 2 - n, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    buf[n++] = '\n';
+    if (write(STDOUT_FILENO, buf, (size_t)n) == -1) {}
 }
 
 static void arm_sig(int f) {
@@ -68,6 +97,8 @@ int main(void) {
     char buf[8192];
     ssize_t n;
 
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
     // обработчик SIGIO
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_sigio;
@@ -91,7 +122,7 @@ int main(void) {
         return 1;
     }
 
-    // открываем файл для записи (очищается при каждом запуске)
+
     log_fd = open("/tmp/server_output.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (log_fd == -1) {
         perror("open");
@@ -155,7 +186,7 @@ int main(void) {
                 if (client_fds[i] == -1) {
                     client_fds[i] = client_fd;
                     if (client_fd > max_fd) max_fd = client_fd;
-                    printf("Новый клиент (fd=%d)\n", client_fd);
+                    say("Новый клиент (fd=%d)", client_fd);
 
                     Client *c = &clients[i];
                     c->fd = client_fd;
@@ -167,7 +198,7 @@ int main(void) {
                 }
             }
             if (!added) {
-                fprintf(stderr, "отклонён fd=%d\n", client_fd);
+                say("отклонён fd=%d", client_fd);
                 close(client_fd);
             }
         }
@@ -185,16 +216,15 @@ int main(void) {
                 if (n > 0) {
                     for (ssize_t j = 0; j < n; ++j)
                         buf[j] = (char)toupper((unsigned char)buf[j]);
+                    /* данные — ТОЛЬКО в файл, без таймстампа и без вывода в консоль */
                     if (write(log_fd, buf, (size_t)n) == -1)
                         perror("write log");
-                    if (write(STDOUT_FILENO, buf, (size_t)n) == -1)
-                        perror("write stdout");
                     continue;
                 }
                 if (n < 0 && errno == EINTR) continue;
                 if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
                 if (n == 0) {
-                    printf("\nКлиент (fd=%d) отключился\n", c->fd);
+                    say("Клиент (fd=%d) отключился", c->fd);
                     close(c->fd);
                     c->active = 0;
                     client_fds[i] = -1;
