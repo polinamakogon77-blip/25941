@@ -113,8 +113,13 @@ int main(void) {
         }
 
         if (FD_ISSET(server_fd, &rfds)) {
-            client_fd = accept(server_fd, NULL, NULL); // новый сокет для новго клиента
-            if (client_fd == -1) perror("accept");
+            do {
+                client_fd = accept(server_fd, NULL, NULL);
+            } while (client_fd == -1 && errno == EINTR);
+
+            if (client_fd == -1) {
+                perror("accept");
+            }
             else {
                 // ищем свободный слот
                 int added = 0;
