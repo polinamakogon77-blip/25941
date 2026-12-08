@@ -53,7 +53,6 @@ static void start_aioread(Client *c) {
 int main(void) {
     int server_fd;
     int client_fd;
-    int log_fd;
     struct sockaddr_un addr;
     struct sigaction sa;
     int client_fds[MAX_CLIENTS];
@@ -81,14 +80,6 @@ int main(void) {
         return 1;
     }
 
-    // открываем файл для записи (очищается при каждом запуске)
-    log_fd = open("/tmp/server_output.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (log_fd == -1) {
-        perror("open");
-        close(server_fd);
-        return 1;
-    }
-
     // удаляем старый файл сокета (чтобы не упал bind)
     unlink(SOCK_PATH);
 
@@ -100,7 +91,6 @@ int main(void) {
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) == -1) {
         perror("bind");
         close(server_fd);
-        close(log_fd);
         return 1;
     }
 
@@ -108,7 +98,6 @@ int main(void) {
     if (listen(server_fd, 5) == -1) {
         perror("listen");
         close(server_fd);
-        close(log_fd);
         unlink(SOCK_PATH);
         return 1;
     }
@@ -190,7 +179,7 @@ int main(void) {
             if (got > 0) {
                 for (ssize_t j = 0; j < got; ++j)
                     c->buf[j] = (char)toupper((unsigned char)c->buf[j]);
-                if (write(log_fd, c->buf, (size_t)got) == -1) perror("write log");
+                if (write(STDOUT_FILENO, c->buf, (size_t)got) == -1) perror("write stdout");
 
                 start_aioread(c);
                 if (!c->active) {
@@ -228,7 +217,7 @@ int main(void) {
             }
 
             timeout.tv_sec = 0;
-            timeout.tv_nsec = 0; /* дальше — без ожидания, только готовые */
+            timeout.tv_usec = 0; /* дальше — без ожидания, только готовые */
         }
 
         if (res == (aio_result_t *)-1
@@ -241,7 +230,6 @@ int main(void) {
     for (int i = 0; i < MAX_CLIENTS; ++i)
         if (client_fds[i] != -1) close(client_fds[i]);
     close(server_fd);
-    close(log_fd);
     unlink(SOCK_PATH);
 
     return 0;

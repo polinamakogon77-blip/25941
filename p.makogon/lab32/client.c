@@ -38,7 +38,7 @@ int main(int argc, char *argv[]) {
             break;
         }
 
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = 300000000 }; 
+        struct timespec ts = { .tv_sec = 0, .tv_usec = 300000000 }; 
         while (nanosleep(&ts, &ts) == -1 && errno == EINTR) { }
     }
 
