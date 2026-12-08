@@ -24,6 +24,7 @@ typedef struct {
     char buf[BUF_SIZE];
     aio_result_t result;
     int active;
+    int need_restart;   
 } Client;
 
 Client clients[MAX_CLIENTS];
@@ -92,13 +93,32 @@ int main(void) {
         return 1;
     }
 
-    for (int i = 0; i < MAX_CLIENTS; ++i) client_fds[i] = -1;
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        client_fds[i] = -1;
+        clients[i].need_restart = 0;
+    }
 
     printf("сервер ждёт подключения на %s...\n", SOCK_PATH);
 
     max_fd = server_fd;
 
     while(1) {
+        // ============ перезапуск aioread (отложенный) ============
+        for (int i = 0; i < MAX_CLIENTS; ++i) {
+            Client *c = &clients[i];
+            if (c->active && c->need_restart) {
+                c->need_restart = 0;
+                memset(c->buf, 0, BUF_SIZE);
+                if (aioread(c->fd, c->buf, BUF_SIZE - 1, 0, SEEK_SET, &c->result) == -1
+                    && errno != EINPROGRESS) {
+                    perror("aioread (restart)");
+                    close(c->fd);
+                    c->active = 0;
+                    client_fds[i] = -1;
+                }
+            }
+        }
+
         // ============ обработка нового подключения ============
         fd_set rfds;
         struct timeval tv = {0, 100000}; 
@@ -121,7 +141,6 @@ int main(void) {
                 perror("accept");
             }
             else {
-                // ищем свободный слот
                 int added = 0;
                 for (int i = 0; i < MAX_CLIENTS; ++i) {
                     if (client_fds[i] == -1) {
@@ -129,10 +148,10 @@ int main(void) {
                         if (client_fd > max_fd) max_fd = client_fd;
                         printf("Новый клиент (fd=%d)\n", client_fd);
 
-                        // запускаем асинхронное чтение
                         Client *c = &clients[i];
                         c->fd = client_fd;
                         c->active = 1;
+                        c->need_restart = 0;
                         memset(c->buf, 0, BUF_SIZE);
 
                         if (aioread(client_fd, c->buf, BUF_SIZE - 1, 0, SEEK_SET, &c->result) == -1
@@ -172,20 +191,13 @@ int main(void) {
                         c->buf[j] = (char)toupper((unsigned char)c->buf[j]);
                     if (write(log_fd, c->buf, (size_t)got) == -1) perror("write log");
 
-                    memset(c->buf, 0, BUF_SIZE);
-                    if (aioread(c->fd, c->buf, BUF_SIZE - 1,
-                                0, SEEK_SET, &c->result) == -1
-                        && errno != EINPROGRESS) {
-                        perror("aioread");
-                        close(c->fd);
-                        c->active = 0;
-                        client_fds[i] = -1;
-                    }
+                    c->need_restart = 1;
                 }
                 else if (got == 0) {
                     printf("\nКлиент (fd=%d) отключился\n", c->fd);
                     close(c->fd);
                     c->active = 0;
+                    c->need_restart = 0;
                     client_fds[i] = -1;
 
                     if (c->fd == max_fd) {
@@ -198,6 +210,7 @@ int main(void) {
                     perror("aioread");
                     close(c->fd);
                     c->active = 0;
+                    c->need_restart = 0;
                     client_fds[i] = -1;
                 }
                 break;
