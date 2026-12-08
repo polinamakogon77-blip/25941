@@ -9,11 +9,9 @@
 #include <errno.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <sys/select.h>
 
 #define SOCK_PATH "/tmp/upper_socket_my_path"
 #define BUF_SIZE 256
-#define MAX_CLIENTS FD_SETSIZE
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -26,9 +24,6 @@ int main(void) {
     int server_fd, client_fd; // дескрипторы
     int log_fd;
     struct sockaddr_un addr;
-    fd_set master_set, read_set; 
-    int client_fds[MAX_CLIENTS];
-    int max_fd;
     char buf[BUF_SIZE];
     ssize_t n;
 
@@ -81,83 +76,42 @@ int main(void) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    for (int i = 0; i < MAX_CLIENTS; ++i) client_fds[i] = -1;
-    FD_ZERO(&master_set);
-    FD_SET(server_fd, &master_set); // добавляем слушающий сокет
-    max_fd = server_fd;
-
-    while(!g_stop) {
-        read_set = master_set;
-
-        if (select(max_fd + 1, &read_set, NULL, NULL, NULL) == -1) {
-            if (errno == EINTR) break;
-            perror("select");
-            break;
-        }
-
+    while (!g_stop) {
         // ============ обработка нового подключения ============
-        if (FD_ISSET(server_fd, &read_set)) {
-            client_fd = accept(server_fd, NULL, NULL); // новый сокет для новго клиента
-            if (client_fd == -1) {
-                perror("accept");
-            }
-            else {
-                // ищем свободный слот
-                int added = 0;
-                for (int i = 0; i < MAX_CLIENTS; ++i) {
-                    if (client_fds[i] == -1) {
-                        client_fds[i] = client_fd;
-                        FD_SET(client_fd, &master_set); // добавляем в главный набор
-                        if (client_fd > max_fd) max_fd = client_fd;
-                        printf("Новый клиент (fd=%d)\n", client_fd);
-                        added = 1;
-                        break;
-                    }
-                }
-                if (!added) {
-                    fprintf(stderr, "отклонён fd=%d\n", client_fd);
-                    close(client_fd);
-                }
-            }
+        client_fd = accept(server_fd, NULL, NULL); // блокируется: следующий не принят
+        if (client_fd == -1) {
+            if (errno == EINTR && g_stop) break;
+            if (errno == EINTR) continue;
+            perror("accept");
+            continue;
         }
+
+        printf("Новый клиент (fd=%d)\n", client_fd);
 
         // ============= обработка данных ==============
-        for (int i = 0; i < MAX_CLIENTS; ++i) {
-            int fd = client_fds[i];
-            if (fd == -1) continue;
-
-            if (FD_ISSET(fd, &read_set)) {
-                n = read(fd, buf, sizeof(buf));
-                if (n > 0) {
-                    for (ssize_t j = 0; j < n; ++j)
-                        buf[j] = (char)toupper((unsigned char)buf[j]);
-                    if (write(log_fd, buf, (size_t)n) == -1) perror("write log");
-                } 
-                else if (n == 0) {
-                    printf("\nКлиент (fd=%d) отключился\n", fd);
-                    close(fd);
-
-                    FD_CLR(fd, &master_set);
-                    client_fds[i] = -1;
-
-                    if (fd == max_fd) {
-                        max_fd = server_fd;
-                        for (int k = 0; k < MAX_CLIENTS; ++k)
-                            if (client_fds[k] > max_fd) max_fd = client_fds[k];
-                    }
-                } 
-                else {
-                    perror("read");
-                    close(fd);
-                    FD_CLR(fd, &master_set);
-                    client_fds[i] = -1;
-                }
+        for (;;) { // обслуживаем ОДНОГО до EOF
+            n = read(client_fd, buf, sizeof(buf)); // блокируется до данных
+            if (n > 0) {
+                for (ssize_t j = 0; j < n; ++j)
+                    buf[j] = (char)toupper((unsigned char)buf[j]);
+                if (write(log_fd, buf, (size_t)n) == -1) perror("write log");
+                continue;
             }
+            if (n == 0) {
+                printf("\nКлиент (fd=%d) отключился\n", client_fd);
+                close(client_fd);
+                break;
+            }
+            if (errno == EINTR) {
+                if (g_stop) { close(client_fd); break; }
+                continue;
+            }
+            perror("read");
+            close(client_fd);
+            break;
         }
     }
 
-    for (int i = 0; i < MAX_CLIENTS; ++i)
-        if (client_fds[i] != -1) close(client_fds[i]);
     close(server_fd);
     close(log_fd);
     unlink(SOCK_PATH);
